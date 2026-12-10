@@ -996,7 +996,7 @@ test('warns about textured masks in footer and export dialog and converts them t
   await expect(masks.first().locator('canvas')).toHaveCount(0);
 });
 
-test('tracks hasUnexportedChanges with beforeunload and resets after single or batch export', async ({ page }) => {
+test('warns until every edited screenshot has been exported', async ({ page }) => {
   await page.goto('/');
   const checkBeforeUnload = () => page.evaluate(() => {
     const event = new Event('beforeunload', { cancelable: true });
@@ -1005,15 +1005,23 @@ test('tracks hasUnexportedChanges with beforeunload and resets after single or b
   });
 
   expect(await checkBeforeUnload()).toBe(false);
-  await page.locator('#file-input').setInputFiles(resolve('docs/samples/account.png'));
-  await expect(page.locator('.file-row')).toHaveCount(1);
+  await page.locator('#file-input').setInputFiles([resolve('docs/samples/account.png'), resolve('docs/samples/checkout.jpg')]);
+  const rows = page.locator('.file-row');
+  await expect(rows).toHaveCount(2);
   expect(await checkBeforeUnload()).toBe(true);
 
   await page.getByRole('checkbox', { name: '标记为已检查' }).check();
   const singleDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出当前 PNG' }).click();
   await singleDownload;
-  expect(await checkBeforeUnload()).toBe(false);
+  expect(await checkBeforeUnload()).toBe(true);
+  await rows.nth(1).click();
+  await page.getByRole('checkbox', { name: '标记为已检查' }).check();
+  const secondDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出当前 PNG' }).click();
+  await secondDownload;
+  await expect.poll(checkBeforeUnload).toBe(false);
+  await rows.first().click();
 
   const bounds = await page.locator('#artboard').boundingBox();
   await drag(page, imagePoint(bounds, 1120, 700, 100, 100), imagePoint(bounds, 1120, 700, 220, 150));
