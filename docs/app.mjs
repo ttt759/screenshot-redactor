@@ -68,7 +68,6 @@ let toastTimer;
 let dragDepth = 0;
 let previewEntry = null;
 let previewBoxes = null;
-let hasUnexportedChanges = false;
 let captureHistoryEnabled = false;
 
 const active = () => entries[index];
@@ -85,7 +84,7 @@ const countTexturedMasks = (list) => list.reduce((total, entry) =>
   total + entry.boxes.filter((box) => isMosaic(box.style)).length, 0);
 
 function makeEntry(name, { image, url, thumbUrl }, demo = false, boxes = []) {
-  return { name, image, url, thumbUrl: thumbUrl || url, demo, width: image.naturalWidth, height: image.naturalHeight, boxes, history: [], checked: false };
+  return { name, image, url, thumbUrl: thumbUrl || url, demo, width: image.naturalWidth, height: image.naturalHeight, boxes, history: [], checked: false, revision: demo ? 0 : 1, exportedRevision: 0 };
 }
 
 function announce(message) {
@@ -418,7 +417,8 @@ function moveScreenshot(direction) {
   entries[index] = entries[next];
   entries[next] = entry;
   index = next;
-  hasUnexportedChanges = true;
+  entry.revision++;
+  entries[next - direction].revision++;
   renderRows();
   renderEditor();
   revealScreenshot(index);
@@ -440,11 +440,10 @@ function removeScreenshot() {
     if (!lastBatch.length) lastBatch = null;
   }
   if (entries.length) {
-    hasUnexportedChanges = true;
+    for (const remaining of entries.slice(index)) remaining.revision++;
     goTo(Math.min(index, entries.length - 1));
     fileList.children[index].focus({ preventScroll: true });
   } else {
-    hasUnexportedChanges = false;
     index = 0;
     view = 'edit';
     tool = 'draw';
@@ -462,7 +461,7 @@ function replaceBoxes(entry, boxes) {
   if (entry.history.length > 100) entry.history.shift();
   entry.boxes = boxes;
   entry.checked = false;
-  hasUnexportedChanges = true;
+  entry.revision++;
 }
 
 function editBoxes(boxes) {
@@ -487,8 +486,8 @@ function renderReviewControls() {
 }
 
 function confirmAndContinue() {
+  if (!active().checked) active().revision++;
   active().checked = true;
-  hasUnexportedChanges = true;
   const next = entries.findIndex((target, position) => position > index && !target.checked);
   const position = next >= 0 ? next : entries.findIndex((target) => !target.checked);
   if (position >= 0) {
@@ -636,10 +635,10 @@ function undoBatch() {
     if (target.boxes === remaining) continue;
     target.boxes = remaining;
     target.checked = false;
+    target.revision++;
     if (target === active() && ids.has(selected)) selected = null;
     changed++;
   }
-  if (changed) hasUnexportedChanges = true;
   lastBatch = null;
   renderRows();
   renderEditor();
@@ -651,7 +650,7 @@ function undo() {
   if (!entry?.history.length || view !== 'edit' || gesture) return;
   entry.boxes = entry.history.pop();
   entry.checked = false;
-  hasUnexportedChanges = true;
+  entry.revision++;
   selected = null;
   renderRows();
   renderEditor();
@@ -862,7 +861,6 @@ function addFiles(files) {
       }
       const firstNew = entries.length;
       entries.push(...imported);
-      hasUnexportedChanges = true;
       tool = 'draw';
       goTo(firstNew, 'edit');
     }
@@ -987,11 +985,12 @@ async function runExport({ targets, batch, filename }) {
   renderEditor();
   try {
     // Edits replace the boxes array, so the export stays tied to the reviewed snapshot.
-    await exportImages(targets.map((entry) => ({ ...entry })), batch, filename, (current, total) => {
+    const snapshots = targets.map((entry) => ({ ...entry }));
+    await exportImages(snapshots, batch, filename, (current, total) => {
       exportProgress = `正在导出第 ${current} / ${total} 张`;
       renderOperationProgress();
     });
-    hasUnexportedChanges = false;
+    targets.forEach((entry, position) => { entry.exportedRevision = snapshots[position].revision; });
     announce(batch ? `已导出 ${targets.length} 张截图` : `已导出 ${filename}`);
   } catch (error) {
     if (error?.name !== 'AbortError') announce('导出失败。请重试，或先单独导出较大的截图。');
@@ -1393,7 +1392,7 @@ $('fit').onclick = () => changeZoom('fit');
 $('actual-size').onclick = () => changeZoom('original');
 $('review').onchange = (event) => {
   active().checked = event.target.checked;
-  hasUnexportedChanges = true;
+  active().revision++;
   renderRows();
   renderReviewControls();
 };
@@ -1508,7 +1507,7 @@ document.addEventListener('drop', (event) => {
 });
 
 window.addEventListener('beforeunload', (event) => {
-  if (!hasUnexportedChanges || !entries.length) return;
+  if (!entries.some(entry => entry.revision !== entry.exportedRevision)) return;
   event.preventDefault();
   event.returnValue = '';
 });
